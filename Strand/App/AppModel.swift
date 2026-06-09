@@ -38,9 +38,7 @@ final class AppModel: ObservableObject {
     /// Illness/strain early-warning (recent RHR up + HRV down + skin-temp up vs baseline). nil = clear.
     @Published var healthAlert: String?
     private var lastDoubleTapAt: Date = .distantPast
-    /// HR-zone coaching: true while the next over-threshold crossing may fire. Cleared after a buzz,
-    /// re-armed once HR drops a few bpm below the threshold (hysteresis stops it buzzing on the edge).
-    private var coachArmed = true
+    private var lastCoachZone: Int = -1
     // Stress-nudge state: rolling R-R buffer + a slow HRV baseline + a rate limiter.
     private var rrBuf: [Int] = []
     private var hrvBaseline: Double = 0
@@ -292,30 +290,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Bpm below the re-arm point relative to the threshold — small hysteresis so HR hovering on the
-    /// edge of the threshold doesn't buzz repeatedly.
-    private static let coachRearmMargin = 3
-
-    /// Effective HR-zone coaching threshold (bpm): the explicit value set via the Automations slider,
-    /// or 80% of the profile's HR-max when left on auto (zoneCoachBpm == 0). Read by the Automations
-    /// slider and the Live read-out so all three agree.
-    var coachThresholdBpm: Int {
-        behavior.zoneCoachBpm > 0 ? behavior.zoneCoachBpm : Int((0.80 * Double(profile.hrMax)).rounded())
-    }
-
-    /// HR-zone haptic coaching: a double-buzz the moment HR crosses the user's threshold (default 80%
-    /// of HR-max, or an explicit bpm set via the Automations slider). Fires once per crossing; re-arms
-    /// only after HR drops back below the threshold.
+    /// HR-zone haptic coaching: buzz when crossing into the top zone (ease off) or back to recovery.
     private func coachZone(_ hr: Int?) {
         guard behavior.zoneCoaching, live.bonded, live.worn, let hr, hr >= 30 else { return }
-        let threshold = coachThresholdBpm
-        guard threshold > 0 else { return }
-        if hr >= threshold, coachArmed {
-            buzz(loops: 2)              // crossed the threshold — ease off
-            coachArmed = false
-        } else if hr <= threshold - Self.coachRearmMargin {
-            coachArmed = true
-        }
+        let maxHR = Double(profile.hrMax)
+        guard maxHR > 0 else { return }
+        let pct = Double(hr) / maxHR
+        let zone = pct >= 0.9 ? 5 : pct >= 0.8 ? 4 : pct >= 0.7 ? 3 : pct >= 0.6 ? 2 : 1
+        defer { lastCoachZone = zone }
+        guard lastCoachZone != -1, zone != lastCoachZone else { return }
+        if zone == 5, lastCoachZone < 5 { buzz(loops: 3) }          // entered max — ease off
+        else if zone <= 1, lastCoachZone > 1 { buzz(loops: 1) }     // recovered
     }
 
     /// Illness/strain early-warning: compare the last ~2 days against a ~28-day baseline (ending 3

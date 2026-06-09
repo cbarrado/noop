@@ -10,9 +10,12 @@ import com.noop.analytics.UserProfile
 import com.noop.ble.LiveState
 import com.noop.ble.WhoopConnectionService
 import com.noop.ble.WhoopModel
+import androidx.health.connect.client.HealthConnectClient
 import com.noop.data.DailyMetric
 import com.noop.data.WhoopRepository
+import com.noop.ingest.HealthConnectImporter
 import com.noop.protocol.CommandNumber
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -256,6 +260,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setDebugLogging(enabled: Boolean) {
         NoopPrefs.setDebugLogging(appContext, enabled)
         ble.debugLogcat = enabled
+    }
+
+    // --- Health Connect periodic auto-sync (Samsung Health → Health Connect → NOOP) ---
+    private val _hcAutoSync = MutableStateFlow(NoopPrefs.hcAutoSync(appContext))
+    val hcAutoSync: StateFlow<Boolean> = _hcAutoSync.asStateFlow()
+    private val _hcSyncHours = MutableStateFlow(NoopPrefs.hcSyncHours(appContext))
+    val hcSyncHours: StateFlow<Int> = _hcSyncHours.asStateFlow()
+    private val _hcLastSync = MutableStateFlow(NoopPrefs.hcLastSync(appContext))
+    val hcLastSync: StateFlow<Long> = _hcLastSync.asStateFlow()
+
+    init {
+        // On app open, catch up the Health Connect sync if it's overdue. This on-open import is the
+        // ONLY auto-sync path: we deliberately skip a true-background worker — it needs a sensitive
+        // background-health permission and is unreliable on Android 14+, and opening the app regularly
+        // is enough for a personal health app.
+        syncHealthConnectIfStale()
+    }
+
+    /** Flip auto-sync. Persists and, on enable, kicks an immediate import; thereafter it catches up on
+     *  app open via [syncHealthConnectIfStale]. */
+    fun setHcAutoSync(enabled: Boolean) {
+        _hcAutoSync.value = enabled
+        NoopPrefs.setHcAutoSync(appContext, enabled)
+        if (enabled) syncHealthConnectIfStale(force = true)
+    }
+
+    /** Change the sync interval (hours). Takes effect on the next on-open catch-up sync. */
+    fun setHcSyncHours(hours: Int) {
+        _hcSyncHours.value = hours
+        NoopPrefs.setHcSyncHours(appContext, hours)
+    }
+
+    /**
+     * Foreground catch-up import: when auto-sync is on and the last sync is older than the chosen
+     * interval (or [force]), pull from Health Connect now. Health Connect background reads are
+     * restricted, so opening the app is the guaranteed sync point. No-ops silently if Health Connect
+     * is unavailable or its read permissions aren't granted (the UI requests them when enabling).
+     */
+    fun syncHealthConnectIfStale(force: Boolean = false) {
+        if (!_hcAutoSync.value) return
+        val intervalMs = _hcSyncHours.value.toLong() * 60 * 60 * 1000
+        val last = _hcLastSync.value
+        val now = System.currentTimeMillis()
+        if (!force && last != 0L && now - last < intervalMs) return
+        viewModelScope.launch {
+            val ran = withContext(Dispatchers.IO) {
+                if (HealthConnectImporter.sdkStatus(appContext) != HealthConnectClient.SDK_AVAILABLE) {
+                    return@withContext false
+                }
+                val granted = runCatching {
+                    HealthConnectImporter.client(appContext).permissionController.getGrantedPermissions()
+                }.getOrDefault(emptySet())
+                if (!granted.containsAll(HealthConnectImporter.PERMISSIONS)) return@withContext false
+                runCatching { HealthConnectImporter.import(appContext, repository) }.isSuccess
+            }
+            if (ran) {
+                val t = System.currentTimeMillis()
+                NoopPrefs.setHcLastSync(appContext, t)
+                _hcLastSync.value = t
+            }
+        }
     }
 
     /** How many screens currently want the live HR stream (Live, Health Monitor, …). The stream stays

@@ -159,6 +159,26 @@ object NoopPrefs {
         of(context).edit().putInt(KEY_SMART_ALARM_MINUTES, minutes).apply()
     }
 
+    /** HR-zone haptic coaching: double-buzz the strap when live HR crosses a threshold. Default off.
+     *  Threshold in bpm; 0 = auto → 80% of the profile's HR-max. Mirrors macOS BehaviorStore. */
+    const val KEY_ZONE_COACHING = "noop.zoneCoaching"
+    const val KEY_ZONE_COACH_BPM = "noop.zoneCoachBpm"
+
+    fun zoneCoaching(context: Context): Boolean =
+        of(context).getBoolean(KEY_ZONE_COACHING, false)
+
+    fun setZoneCoaching(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_ZONE_COACHING, enabled).apply()
+    }
+
+    /** Coaching threshold in bpm; 0 = auto (80% of HR-max). */
+    fun zoneCoachBpm(context: Context): Int =
+        of(context).getInt(KEY_ZONE_COACH_BPM, 0)
+
+    fun setZoneCoachBpm(context: Context, bpm: Int) {
+        of(context).edit().putInt(KEY_ZONE_COACH_BPM, bpm).apply()
+    }
+
     /** The last strap we bonded to (address + model), persisted so NOOP can reconnect to it directly on
      *  the next launch — e.g. after an APK update restarts the process (#67). On-device only; never sent. */
     const val KEY_LAST_DEVICE_ADDR = "noop.lastDeviceAddress"

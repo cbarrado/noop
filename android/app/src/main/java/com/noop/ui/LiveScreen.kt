@@ -27,11 +27,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.ble.WhoopModel
 
@@ -46,6 +49,15 @@ fun LiveScreen(viewModel: AppViewModel) {
     val live by viewModel.live.collectAsStateWithLifecycle()
     val bpm by viewModel.bpm.collectAsStateWithLifecycle()
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+
+    // Age-based max HR (from Settings) + the HR-zone coaching threshold, shown read-only here; the
+    // toggle + slider live in Automations → Haptic coaching.
+    val context = LocalContext.current
+    val profile = remember { ProfileStore.from(context) }
+    val zoneCoaching by viewModel.zoneCoaching.collectAsStateWithLifecycle()
+    val zoneCoachBpm by viewModel.zoneCoachBpm.collectAsStateWithLifecycle()
+    val hrMax = profile.hrMax
+    val coachThreshold = if (zoneCoachBpm > 0) zoneCoachBpm else (0.80 * hrMax).roundToInt()
 
     // The runtime Bluetooth permission gates scanning. If it isn't granted, the Connect button
     // REQUESTS it (rather than silently doing nothing), then connects once allowed. Shared with
@@ -86,6 +98,9 @@ fun LiveScreen(viewModel: AppViewModel) {
 
         // Big HR card.
         HeartRateCard(bpm = bpm, rr = live.rr)
+
+        // Max HR + coaching threshold.
+        MaxHrZoneCard(hrMax = hrMax, threshold = coachThreshold, coachingOn = zoneCoaching)
 
         // Status grid.
         Row(horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
@@ -253,6 +268,40 @@ private fun HeartRateCard(bpm: Int?, rr: List<Int>) {
                 )
             }
         }
+    }
+}
+
+/**
+ * Read-only Max-HR + coaching-threshold card. Max HR is the age-based (Tanaka) value from Settings;
+ * the threshold is where HR-zone coaching double-buzzes. Editing both lives in Automations.
+ */
+@Composable
+private fun MaxHrZoneCard(hrMax: Int, threshold: Int, coachingOn: Boolean) {
+    val pct = if (hrMax > 0) (threshold.toDouble() / hrMax * 100).roundToInt() else 0
+    Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+            StatTile(
+                modifier = Modifier.weight(1f),
+                label = "Max HR",
+                value = "$hrMax bpm",
+                accent = Palette.textPrimary,
+            )
+            StatTile(
+                modifier = Modifier.weight(1f),
+                label = "Alert at",
+                value = "$threshold bpm",
+                accent = if (coachingOn) Palette.accent else Palette.textTertiary,
+            )
+        }
+        Text(
+            if (coachingOn)
+                "Strap double-buzzes when you cross $threshold bpm ($pct% of max). Adjust in Automations → Haptic coaching."
+            else
+                "Turn on HR-zone coaching in Automations for a wrist buzz when you cross $threshold bpm ($pct% of max).",
+            style = NoopType.footnote,
+            color = Palette.textTertiary,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

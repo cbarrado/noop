@@ -7,6 +7,7 @@ struct AutomationsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var behavior: BehaviorStore
     @EnvironmentObject var live: LiveState
+    @EnvironmentObject var profile: ProfileStore
 
     var body: some View {
         ScreenScaffold(title: "Automations",
@@ -102,14 +103,44 @@ struct AutomationsView: View {
                  blurb: "Train by feel — the strap buzzes so you don't have to watch a screen.") {
             VStack(spacing: 0) {
                 ToggleRow(label: "HR-zone coaching",
-                          help: "Buzz when you hit your top zone (ease off) and again when you recover. Uses your max HR from Settings.",
+                          help: "A double-buzz when your heart rate crosses the threshold below (ease off). Buzzes once per crossing; re-arms when you drop back under. Max HR comes from Settings.",
                           isOn: $behavior.zoneCoaching)
+                if behavior.zoneCoaching {
+                    rowDivider
+                    coachThresholdRow
+                }
                 rowDivider
                 ToggleRow(label: "Resting stress nudge (experimental)",
                           help: "A gentle buzz when your HRV drops while your heart rate is calm — a cue to take a paced breath. Rate-limited to once every 15 minutes; off by default.",
                           isOn: $behavior.stressNudge)
             }
         }
+    }
+
+    /// Slider that sets the coaching threshold in bpm. Defaults to 80% of HR-max (auto) until the user
+    /// drags it, after which an explicit bpm is stored in `behavior.zoneCoachBpm`.
+    private var coachThresholdRow: some View {
+        let maxHR = profile.hrMax
+        let lower = Int((0.5 * Double(maxHR)).rounded())
+        let threshold = model.coachThresholdBpm
+        let pct = maxHR > 0 ? Int((Double(threshold) / Double(maxHR) * 100).rounded()) : 0
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Alert at").font(StrandFont.body).foregroundStyle(StrandPalette.textPrimary)
+                Spacer()
+                Text("\(threshold) bpm · \(pct)% of \(maxHR)")
+                    .font(StrandFont.captionNumber).foregroundStyle(StrandPalette.textSecondary)
+            }
+            Slider(
+                value: Binding(get: { Double(threshold) },
+                               set: { behavior.zoneCoachBpm = Int($0.rounded()) }),
+                in: Double(lower)...Double(maxHR), step: 1
+            )
+            .tint(StrandPalette.accent)
+            .accessibilityLabel("HR-zone coaching threshold")
+            .accessibilityValue("\(threshold) beats per minute")
+        }
+        .frame(minHeight: 42).padding(.vertical, 4)
     }
 
     // MARK: - Smart alarm

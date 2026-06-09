@@ -20,6 +20,8 @@ final class BehaviorStore: ObservableObject {
 
     // MARK: HR-zone haptic coaching (during a live session)
     @Published var zoneCoaching: Bool { didSet { d.set(zoneCoaching, forKey: K.zoneCoaching) } }
+    /// Threshold HR (bpm) the coaching double-buzz fires at. 0 = auto → 80% of the profile's HR-max.
+    @Published var zoneCoachBpm: Int { didSet { d.set(zoneCoachBpm, forKey: K.zoneCoachBpm) } }
     /// Experimental: gentle buzz when a resting stress spike is detected (HRV drops while HR is calm).
     @Published var stressNudge: Bool { didSet { d.set(stressNudge, forKey: K.stress) } }
 
@@ -41,6 +43,7 @@ final class BehaviorStore: ObservableObject {
         static let wristOffShortcut = "behavior.wristOffShortcut"
         static let wristOnShortcut = "behavior.wristOnShortcut"
         static let zoneCoaching = "behavior.zoneCoaching"
+        static let zoneCoachBpm = "behavior.zoneCoachBpm"
         static let stress = "behavior.stressNudge"
         static let alarmOn = "behavior.smartAlarmEnabled"
         static let alarmTime = "behavior.smartAlarmMinutes"
@@ -55,6 +58,7 @@ final class BehaviorStore: ObservableObject {
         wristOffShortcut = d.string(forKey: K.wristOffShortcut) ?? ""
         wristOnShortcut = d.string(forKey: K.wristOnShortcut) ?? ""
         zoneCoaching = d.object(forKey: K.zoneCoaching) as? Bool ?? false
+        zoneCoachBpm = d.object(forKey: K.zoneCoachBpm) as? Int ?? 0   // 0 = auto (80% HR-max)
         stressNudge = d.object(forKey: K.stress) as? Bool ?? false
         smartAlarmEnabled = d.object(forKey: K.alarmOn) as? Bool ?? false
         smartAlarmMinutes = d.object(forKey: K.alarmTime) as? Int ?? 7 * 60       // 07:00

@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * The single app-wide view model. Holds the BLE client and the Room-backed
@@ -108,6 +109,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var lastBonded = false
             ble.state.collect { state ->
                 state.heartRate?.let { ingestHr(it) }
+                coachZone(state)
                 if (state.bonded && !lastBonded) {
                     if (_smartAlarmEnabled.value) applySmartAlarm()
                     // Remember this strap so we can reconnect to it directly on the next launch (#67),
@@ -321,6 +323,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Fire a haptic buzz on the strap (requires a bonded connection). */
     fun buzz(loops: Int = 2) = ble.buzz(loops)
 
+    // --- HR-zone haptic coaching (persisted; double-buzz when live HR crosses a threshold). Port of
+    // macOS BehaviorStore.zoneCoaching + AppModel.coachZone. The Android UI was a non-persisted mock. ---
+    private val _zoneCoaching = MutableStateFlow(NoopPrefs.zoneCoaching(appContext))
+    val zoneCoaching: StateFlow<Boolean> = _zoneCoaching.asStateFlow()
+    private val _zoneCoachBpm = MutableStateFlow(NoopPrefs.zoneCoachBpm(appContext))
+    /** Coaching threshold in bpm; 0 = auto (80% of HR-max). */
+    val zoneCoachBpm: StateFlow<Int> = _zoneCoachBpm.asStateFlow()
+
+    fun setZoneCoaching(enabled: Boolean) {
+        _zoneCoaching.value = enabled
+        NoopPrefs.setZoneCoaching(appContext, enabled)
+        if (!enabled) coachArmed = true   // a fresh enable starts armed
+    }
+
+    fun setZoneCoachBpm(bpm: Int) {
+        _zoneCoachBpm.value = bpm.coerceIn(0, 230)
+        NoopPrefs.setZoneCoachBpm(appContext, _zoneCoachBpm.value)
+    }
+
+    /** Effective threshold (bpm): the explicit slider value, or 80% of HR-max on auto (stored 0). */
+    fun coachThresholdBpm(): Int {
+        val explicit = _zoneCoachBpm.value
+        return if (explicit > 0) explicit else (0.80 * profileStore.hrMax).roundToInt()
+    }
+
+    /** True while the next over-threshold crossing may fire; cleared after a buzz, re-armed once HR
+     *  drops [COACH_REARM_MARGIN] bpm below the threshold (hysteresis stops edge-flapping). */
+    private var coachArmed = true
+
+    /** HR-zone coaching: double-buzz the moment the smoothed HR crosses the threshold (ease off).
+     *  Fires once per crossing; re-arms only after HR drops back below. Mirrors AppModel.coachZone. */
+    private fun coachZone(state: LiveState) {
+        if (!_zoneCoaching.value || !state.bonded || !state.worn) return
+        val hr = _bpm.value ?: return
+        if (hr < 30) return
+        val threshold = coachThresholdBpm()
+        if (threshold <= 0) return
+        if (hr >= threshold && coachArmed) {
+            ble.buzz(2)              // crossed the threshold — double-buzz to ease off
+            coachArmed = false
+        } else if (hr <= threshold - COACH_REARM_MARGIN) {
+            coachArmed = true
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         // The BLE client is process-owned (NoopApplication) and may be held up by
@@ -338,5 +385,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val FIRST_OFFLOAD_GRACE_MS = 6_000L
         /** On-device scoring cadence — 15 min, matching the strap offload cadence. */
         const val ANALYZE_INTERVAL_MS = 15 * 60 * 1_000L
+        /** Bpm below the threshold at which HR-zone coaching re-arms (hysteresis). */
+        const val COACH_REARM_MARGIN = 3
     }
 }

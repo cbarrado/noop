@@ -9,6 +9,8 @@ import WhoopProtocol
 struct LiveView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveState
+    @EnvironmentObject private var profile: ProfileStore
+    @EnvironmentObject private var behavior: BehaviorStore
 
     /// Which strap the user is pairing — persists across launches. Drives which
     /// BLE service we scan for so a WHOOP 4.0 scan never hangs on a WHOOP 5 wrist.
@@ -29,6 +31,7 @@ struct LiveView: View {
                 // with "Encryption is insufficient" — this tells the user to free it and re-pair.
                 if let hint = live.pairingHint { pairingHintBanner(hint) }
                 heartRateCard
+                maxHRCard
                 statusGrid
                 // Show the strap picker whenever we're not actively streaming, so a user with both a
                 // WHOOP 4 and a 5/MG can switch between them. (It used to hide once `bonded`, which is
@@ -86,6 +89,26 @@ struct LiveView: View {
                 }
             }
             .frame(maxWidth: .infinity).padding(.vertical, 20)
+        }
+    }
+
+    // MARK: - Max HR + coaching threshold
+
+    /// Your age-based max heart rate (Tanaka, from Settings) and the bpm the HR-zone coaching
+    /// double-buzz fires at. The threshold and the toggle live in Automations → Haptic coaching.
+    private var maxHRCard: some View {
+        let threshold = model.coachThresholdBpm
+        let pct = profile.hrMax > 0 ? Int((Double(threshold) / Double(profile.hrMax) * 100).rounded()) : 0
+        return VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+            HStack(spacing: NoopMetrics.gap) {
+                stat("Max HR", "\(profile.hrMax) bpm")
+                stat("Alert at", "\(threshold) bpm")
+            }
+            Text(behavior.zoneCoaching
+                 ? "Strap double-buzzes when you cross \(threshold) bpm (\(pct)% of max). Adjust in Automations → Haptic coaching."
+                 : "Turn on HR-zone coaching in Automations for a wrist buzz when you cross \(threshold) bpm (\(pct)% of max).")
+                .font(StrandFont.footnote).foregroundStyle(StrandPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

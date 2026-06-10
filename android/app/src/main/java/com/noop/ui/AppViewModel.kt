@@ -14,7 +14,10 @@ import androidx.health.connect.client.HealthConnectClient
 import com.noop.data.DailyMetric
 import com.noop.data.WhoopRepository
 import com.noop.ingest.HealthConnectImporter
+import com.noop.ingest.HealthConnectWriter
 import com.noop.protocol.CommandNumber
+import com.noop.widget.WidgetSnapshot
+import com.noop.widget.WidgetSnapshotStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -132,6 +135,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val todayKey = java.time.LocalDate.now().toString()   // ISO yyyy-MM-dd, local
                 _today.value = days.lastOrNull { it.day == todayKey }
                 _healthAlert.value = IllnessWatch.evaluate(days)
+                // Keep the home-screen widget fresh while the app is open — covers users who turned
+                // the background service off (the service is the widget's heartbeat otherwise).
+                // Throttled + no-op without a placed widget; never let a Glance hiccup kill the collector.
+                runCatching {
+                    val live = ble.state.value
+                    WidgetSnapshotStore.push(
+                        appContext,
+                        WidgetSnapshot(
+                            recoveryPct = _today.value?.recovery?.roundToInt(),
+                            heartRate = live.heartRate,
+                            batteryPct = live.batteryPct?.roundToInt(),
+                            connected = live.connected,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
             }
         }
 
@@ -152,6 +171,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             .takeIf { it > 0 }?.toDouble(),
                     )
                 }
+                // Opt-in writeback: push the freshly computed nights into Health Connect so other
+                // apps see them. Idempotent (clientRecordId per metric+day), so re-running every
+                // cycle just upserts. Never let an HC hiccup (perm revoked mid-flight, provider
+                // update) break the analysis loop.
+                if (_hcWriteback.value) {
+                    runCatching { HealthConnectWriter.write(appContext, repository) }
+                }
                 delay(ANALYZE_INTERVAL_MS) // 15 min, matches the offload cadence
             }
         }
@@ -168,9 +194,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * BLE client itself no-ops if already connected or the runtime permission isn't granted yet.
      */
     private fun autoReconnectOnLaunch() {
-        if (!NoopPrefs.backgroundConnection(appContext)) return
         val saved = NoopPrefs.lastDevice(appContext) ?: return
+        // Restore the model selection whenever a strap is remembered — deliberately NOT gated on the
+        // background-connection pref, so an opted-out 5/MG user's picker and scan family still
+        // survive restarts. Only the reconnect itself respects the pref. (#78 fork)
         _selectedModel.value = saved.second
+        if (!NoopPrefs.backgroundConnection(appContext)) return
         ble.reconnectToAddress(saved.first, saved.second)
     }
 
@@ -269,6 +298,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val hcSyncHours: StateFlow<Int> = _hcSyncHours.asStateFlow()
     private val _hcLastSync = MutableStateFlow(NoopPrefs.hcLastSync(appContext))
     val hcLastSync: StateFlow<Long> = _hcLastSync.asStateFlow()
+    private val _hcWriteback = MutableStateFlow(NoopPrefs.hcWriteback(appContext))
+    val hcWriteback: StateFlow<Boolean> = _hcWriteback.asStateFlow()
 
     init {
         // On app open, catch up the Health Connect sync if it's overdue. This on-open import is the
@@ -290,6 +321,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setHcSyncHours(hours: Int) {
         _hcSyncHours.value = hours
         NoopPrefs.setHcSyncHours(appContext, hours)
+    }
+
+    /** Flip Health Connect writeback (computed metrics → HC). Persists; the UI requests the write
+     *  permissions and kicks the first write via [writebackHealthConnectNow]. While on, every 15-min
+     *  recompute re-writes (idempotent — clientRecordId upserts). Default OFF. */
+    fun setHcWriteback(enabled: Boolean) {
+        _hcWriteback.value = enabled
+        NoopPrefs.setHcWriteback(appContext, enabled)
+    }
+
+    /** One immediate writeback (permissions assumed granted — the UI gates on that). */
+    fun writebackHealthConnectNow() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { HealthConnectWriter.write(appContext, repository) }
+            }
+        }
     }
 
     /**

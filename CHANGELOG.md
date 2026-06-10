@@ -17,6 +17,151 @@ approximate; downloads are on the [Releases](https://github.com/NoopApp/noop/rel
 
 ---
 
+## 1.62 — WHOOP 5/MG history: the missing clock (thanks tajchert, #78)
+
+Reimplemented (per our external-contribution policy) from **tajchert's hardware-validated fork branch**
+(`whoop5-android-history-sync`), reviewed by a 29-agent adversarial workflow against our v1.61: 25
+recommendations verified → 9 adopted, 26 already-superseded, 1 rejected (his CCCD reordering would have
+killed standard-0x2A37 live HR).
+
+- **THE unblock — clock before history (Mac + Android):** an un-clocked WHOOP 5 does NOT save sensor
+  data to flash (firmware console: "RTC timestamp … is invalid; not saving data to flash"), so offloads
+  "succeeded" with metadata only. NOOP now sends SET_CLOCK/GET_CLOCK (WHOOP4's 8-byte payload over
+  puffin framing — strap-acked on hardware) after the puffin CCCD drain, before SEND_HISTORICAL_DATA.
+  His hardware: 0 → 246 HISTORICAL_DATA frames. Android relocates the post-bond kick to the CCCD-drain
+  completion; macOS clocks inside the once-per-connection `whoop5SessionStarted` gate.
+- **GET_DATA_RANGE gating, fail-OPEN (Android):** query the stored range first, fire the transfer on
+  SUCCESS (result codes 0–3 now decoded; PENDING precedes SUCCESS), 2s fallback because real hardware
+  sometimes swallows the first query; one zero-frame retry per connection. Family-aware response offset
+  (cmd@10 on 5/MG vs @6 — `strapNewestTs` never updated from 5/MG replies before).
+- **5/MG decoders (Android parity + new):** COMMAND_RESPONSE (resp_cmd@10/seq@11/result@12),
+  EVENT (+4, payload preserved as hex; BATTERY_LEVEL fields mirrored from Swift), CONSOLE_LOGS
+  (UTF-8 @21, 2KB cap) — the strap's console now lands in the strap log ("strap: BLE: PullStats…").
+- **Opt-in 5/MG raw capture (Android, default OFF):** `BackfillCaptureJsonl/Summary` (adopted verbatim —
+  pure, tested) + append/rotate writer (40k lines/10MB; his truncate-per-session lost overnight data) +
+  Settings toggle + consent-headed share sheet. This is the crowdsourcing pipeline for the puffin
+  biometric decode (his captures show bulk type-54 = PUFFIN_EVENTS_FROM_STRAP per our PROTOCOL.md, still
+  unclassified payload-wise).
+- **Post-commit scoring (Android):** a committed backfill chunk schedules a debounced (1.5s)
+  `IntelligenceEngine.analyzeRecent` + HC-writeback — fresh history scores in seconds, and scores at all
+  in background-only operation (the 15-min loop lives in the Activity-scoped ViewModel).
+- **Direct-connect to the OS-bonded 5/MG (Android):** skips the scan (hardware showed first protected
+  GATT op failing status=133 on scan-reconnects); stale bonds fall back to a scan via handleDisconnect.
+- **isOffloadFrame accepts type 52** (HISTORICAL_IMU_DATA_STREAM) for 5/MG. His EVENT/CONSOLE_LOGS
+  progress-counting *removal* is NOT adopted — needs hardware validation (watchdog semantics).
+- **Tests:** 4 real-hardware vectors (CRC-pinned Goose command frames, event 0x1D, console text,
+  ACK-capture v18 frame: HR 66 / skin 32.38°C / |g|≈1) + capture encoder/summary suites — all green.
+- Model selection now survives restarts even with background connection off.
+
+## 1.61 — Android: the widget now actually updates (#82, second find)
+
+- **Fixed: widget starvation under live HR.** The reporter's follow-up symptoms (live HR fine in-app,
+  widget frozen at "♥ —"/"⚡ —" with "Connected" underneath, surviving re-adds and reboots, on a Pixel)
+  pinned a textbook coroutine bug: the service collected the notification/widget stream with
+  **`collectLatest`, whose body is cancelled on every new emission** — and `WidgetSnapshotStore.push()`
+  suspends in Glance machinery (`getGlanceIds` + `updateAll`) longer than the ~1 s live-HR emission
+  interval. Once streaming started, **every push was cancelled mid-flight, forever**; only the sparse
+  post-connect pushes (connected=true, HR/battery not yet present) ever completed — exactly what the
+  widget showed. Compounding it, the throttle marked `lastPushAtMs` BEFORE the write, so each doomed
+  attempt also burned the 60 s refresh window. The notification was immune (synchronous post).
+- **Fix:** `conflate()` + `collect` (process the latest value, never cancel in-flight) + throttle
+  decision extracted to a pure `PushGate` (mark **after** save; save **before** the placed-widget
+  check so a widget added later renders fresh data; **HR-presence joins the key** so the first sample
+  pushes immediately instead of waiting out the window). Regression-pinned by `PushGateTests` (7 tests).
+- macOS: **version bump only.**
+
+## 1.60 — Android: notification recovery fix + widget armour (#82)
+
+- **Fixed: the v1.56 notification Recovery %** — `buildNotification` accepted the value but the
+  display line was never added, so it computed and silently dropped it. Now rendered ("Recovery NN%"
+  between status and battery).
+- **#82 ("app keeps stopping" after first widget add, v1.57) — investigated to the metal, NOT
+  reproducible:** 10-agent adversarial workflow decompiled Glance 1.1.0's full exception flow
+  (receiver `goAsync` catches Throwable→log; SessionWorker exceptions → WorkManager FAILED;
+  composition errors → built-in error layout, default `errorUiLayout` is non-zero so the rumored
+  rethrow path is unreachable) — **the Glance pipeline cannot kill the process**. Stood up a headless
+  Pixel-6/Android-14 emulator and ran 12 scenarios on v1.59 **plus the exact repro on a fresh v1.57
+  install** (real launcher drag-and-drop first-ever widget add → repeated app returns): zero crashes,
+  stable PID. Verdict: environment-specific to the reporter's device, self-resolved after update;
+  no behavioral change justified (objectivity rule).
+- **Defence-in-depth shipped anyway** (belt-and-braces, honestly labelled): `.catch{}` on the
+  service's notification combine (a Room error in `daysMergedFlow` WOULD have propagated uncaught out
+  of `scope.launch` — real latent risk, just not #82), `onCompositionError` override rendering our own
+  fallback layout (friendlier than Glance's generic one), `runCatching` around the widget's pref load.
+- **Dependency currency:** `glance-appwidget` 1.1.0→**1.1.1**; explicit
+  `androidx.work:work-runtime-ktx:2.9.0` pin (Glance's POM drags in 2.7.1 from Oct 2021 — pre-Android-14;
+  2.9.x is the compileSdk-34 ceiling).
+- macOS: **version bump only.**
+
+## 1.59 — Android: share back to Health Connect (opt-in)
+
+- **New (Android): Health Connect writeback** — new `HealthConnectWriter` pushes NOOP's **computed**
+  nightly metrics (resting HR, HRV RMSSD, SpO₂, respiratory rate; last 60 days) into Health Connect.
+  Two deliberate scope limits: **computed days only** (`repo.days(computedDeviceId)` — imported
+  WHOOP-export/HC rows are never echoed back, which would duplicate another app's data or loop our own
+  import), and **idempotent by `clientRecordId`** (`noop-<metric>-<day>` + write-time
+  `clientRecordVersion`, because HC does NOT auto-dedupe re-inserts the way HealthKit does — the
+  latest computation always wins, no stacking). Four `WRITE_*` permissions added to the manifest,
+  requested only when the user opts in; denial flips the toggle back off. **Default OFF** — "Share
+  back to Health Connect" toggle in Data Sources; while on, every 15-min recompute re-writes
+  (runCatching-guarded so an HC hiccup never breaks the analysis loop).
+- macOS: **version bump only.**
+
+## 1.58 — Android: bottom tab bar
+
+- **New (Android): bottom `NavigationBar`** — Today / Trends / Live / Sleep as permanent tabs, plus a
+  **More** tab opening a `ModalBottomSheet` that renders the *same* `drawerGroups` the hamburger drawer
+  shows (verbatim — one source of truth, both routes reach every screen). The drawer is kept untouched
+  for reversibility; the bar is purely additive. The More tab lights up whenever the current screen
+  isn't one of the four tabs, so the bar never shows "nowhere". All navigation through the existing
+  `navigateTopLevel` (single-top + state save/restore — back behaves the same).
+- macOS: **version bump only.**
+
+## 1.57 — Android home-screen widget
+
+- **New (Android): home-screen widget** — today's recovery (band-coloured 67/34), live HR and strap
+  battery, tap-to-open. New `com.noop.widget` package on Glance (`glance-appwidget:1.1.0`, the last
+  line compatible with compileSdk 34): `NoopGlanceWidget` renders purely from a SharedPreferences
+  snapshot (no BLE/DB at compose time, survives process death), `WidgetSnapshotStore.push()` throttles
+  (meaningful-change immediate, HR at most 1/min — Glance re-inflation is far heavier than a notify())
+  and no-ops when no widget is placed. Two producers: `WhoopConnectionService`'s v1.56 combine (the
+  heartbeat while the UI is closed) and `AppViewModel.recentDays` (foreground with the service off).
+  `updatePeriodMillis=0` — push-only, the OS never polls. Receiver `exported="true"` as the launcher
+  requires.
+- macOS: **version bump only.**
+
+## 1.56 — Shortcuts on Mac, recovery in the Android notification
+
+- **New (macOS): App Intents / Shortcuts actions — "Buzz Strap" and "Mark a Moment."** New
+  `Strand/System/NOOPAppIntents.swift` exposes both as `AppIntent`s with an `AppShortcutsProvider`, so
+  they're available from Shortcuts.app, Spotlight, and menu-bar/keyboard triggers without opening the
+  window. They reach the live bonded strap via a new `static weak var AppModel.shared` (published in
+  `AppModel.init`) — constructing a fresh `AppModel` from an intent would spin up a second BLEManager +
+  analysis loop and could never buzz. Guarded: a fired intent with NOOP closed throws "open NOOP first";
+  with the strap unbonded, "connect your strap." macOS 13+, **no new entitlement or Info.plist key**.
+  The inbound counterpart to the existing outbound double-tap→Shortcut path (#42 idea-mining).
+- **New (Android): today's recovery % in the foreground-service notification.**
+  `WhoopConnectionService` now `combine`s `ble.state` with `repo.daysMergedFlow("my-whoop")` and appends
+  "Recovery NN%" to the ongoing notification's detail line (alongside live HR + strap battery). It
+  re-posts when the 15-min `IntelligenceEngine` recompute lands, and stays absent until enough nights
+  are scored. `runCatching`-guarded; near-zero blast radius (notification copy only).
+
+## 1.55 — Mac: recovery builds from your strap alone (#78)
+
+- **New (macOS): BLE-only recovery cold-start — parity with Android v1.53.** `IntelligenceEngine.swift`
+  now runs **two passes** (harvest each offloaded night's baseline-independent avgHrv/restingHr, seed
+  the baseline from the union of imported + on-device nightly values, re-score recovery). So a
+  Bluetooth-only Mac user crosses `Baselines.minNightsSeed` (4 nights) and recovery lights up without a
+  WHOOP import; honest-null until then; imported values still win per day (only-if-absent fill).
+- **macOS: WHOOP5 `step_motion_counter` now persists** (`StepSample` in WhoopProtocol Streams + routed in
+  `extractHistoricalStreams` + WhoopStore **v10 migration** — additive, no destructive fallback). Decoded
+  but previously dropped on Mac. Surfaced later; still APPROXIMATE. `StepSampleTests` pins the round-trip.
+- **Deferred (objectively): the skin-temp `/100` vs `/128` scale.** Both platforms store the **raw**
+  register and both real frames sit in the *overlap* of the two gate bands, so it's a **latent**
+  divergence, not a bug — and the obvious unification (`/128`, 20–45) would reject the off-wrist frame
+  and break the wrist-contact parity test. Left as-is pending a real calibration decision.
+- Android: **version bump only** — it already had recovery seeding and step persistence (v1.53).
+
 ## 1.54 — French WHOOP exports now import (#79)
 
 - **Fixed: a French WHOOP export imported 0 items.** Third localisation after German (#3) and Spanish
